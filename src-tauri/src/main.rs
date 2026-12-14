@@ -11,6 +11,7 @@ struct Song {
     title: String,
     artist: String,
     genre: Option<String>,
+    album: Option<String>,
 }
 
 fn walk(dir: &Path, out: &mut Vec<Song>, depth: u8) {
@@ -30,6 +31,7 @@ fn walk(dir: &Path, out: &mut Vec<Song>, depth: u8) {
         let tag = file.as_ref().and_then(|f| f.primary_tag().or_else(|| f.first_tag()));
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         out.push(Song {
+            album: tag.and_then(|t| t.album()).map(|s| s.into_owned()),
             genre: tag.and_then(|t| t.genre()).map(|s| s.into_owned()),
             title: tag.and_then(|t| t.title()).map(|s| s.into_owned()).unwrap_or(name),
             artist: tag.and_then(|t| t.artist()).map(|s| s.into_owned())
@@ -62,16 +64,43 @@ fn cover(path: String) -> Option<String> {
     Some(format!("data:{mime};base64,{}", STANDARD.encode(picture.data())))
 }
 
+fn check_json(path: &str) -> Result<(), String> {
+    if path.to_lowercase().ends_with(".json") { Ok(()) } else { Err("harus file .json".into()) }
+}
+
+#[tauri::command]
+fn write_backup(path: String, data: String) -> Result<(), String> {
+    check_json(&path)?;
+    fs::write(path, data).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_backup(path: String) -> Result<String, String> {
+    check_json(&path)?;
+    fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn reveal(path: String) -> Result<(), String> {
+    std::process::Command::new("explorer")
+        .arg("/select,")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_http::init())
         // Tutup jendela utama = tutup juga pop-up lirik.
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![scan, lyrics, cover])
+        .invoke_handler(tauri::generate_handler![scan, lyrics, cover, write_backup, read_backup, reveal])
         .run(tauri::generate_context!())
         .expect("gagal menjalankan Verso");
 }
