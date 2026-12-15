@@ -11,6 +11,10 @@ import Mini from './Mini'
 import Artist from './Artist'
 import { read, mix, copyLyricCard } from './extras'
 import './style.css'
+import { Home, Music, MicVocal, User, Disc3, Shuffle, Settings, MoreVertical, Play, Pause, SkipBack, SkipForward,
+  Repeat1, Moon, Volume2, Star, ListMusic, PanelLeft, AudioLines } from 'lucide-react'
+import { pill, card, IconButton, Cover } from './ui'
+import { applyFont, saveFontFile } from './font'
 
 const time = (s = 0) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 const btn = 'rounded-full bg-white/10 px-4 py-2 hover:bg-white/20'
@@ -28,7 +32,14 @@ function App() {
   const [cover, setCover] = useState(null)
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
-  const [view, setView] = useState('lyrics')
+  const [view, setView] = useState('home')
+  const [menu, setMenu] = useState(null)
+  const [collapsed, setCollapsed] = useState(() => read('collapsed', false))
+  const [sideNav, setSideNav] = useState(() => read('sideNav', ['home', 'songs']))
+  const [selected, setSelected] = useState([])
+  const [recent, setRecent] = useState(() => read('recent', []))
+  const [volume, setVolume] = useState(() => read('volume', 1))
+  const [font, setFont] = useState(localStorage.getItem('font') || 'sf')
   const [queue, setQueue] = useState([])
   const [stats, setStats] = useState(loadStats)
   const [name, setName] = useState(localStorage.getItem('name') || '')
@@ -235,7 +246,7 @@ function App() {
   async function backup() {
     const path = await save({ defaultPath: 'verso-backup.json', filters: [{ name: 'JSON', extensions: ['json'] }] })
     if (!path) return
-    const keys = ['favorites', 'playlists', 'offsets', 'hidden', 'stats', 'name', 'photo', 'theme', 'folder']
+    const keys = ['recent', 'sideNav', 'collapsed', 'volume', 'font', 'fontData', 'favorites', 'playlists', 'offsets', 'hidden', 'stats', 'name', 'photo', 'theme', 'folder']
     const data = Object.fromEntries(keys.map((k) => [k, localStorage.getItem(k)]).filter(([, v]) => v !== null))
     await invoke('write_backup', { path, data: JSON.stringify({ app: 'Verso', data }) })
     setNotice('Backup disimpan')
@@ -254,95 +265,229 @@ function App() {
     }
   }
 
+  useEffect(() => { applyFont(font).catch(() => setNotice('Font tidak bisa dimuat')) }, [font])
+  useEffect(() => { audio.current.volume = volume }, [volume])
+  useEffect(() => {
+    if (song) store('recent', setRecent, [song.path, ...recent.filter((p) => p !== song.path)].slice(0, 10))
+  }, [song?.path])
+
+  const chooseFont = (value) => { localStorage.setItem('font', value); setFont(value) }
+  const toggleIn = (list, value) => (list.includes(value) ? list.filter((v) => v !== value) : [...list, value])
+  const byPaths = (paths) => paths.map((p) => songs.find((s) => s.path === p)).filter(Boolean)
+
   const shown = songs
     .map((s, i) => [s, i])
     .filter(([s]) => inSource(s) && `${s.title} ${s.artist}`.toLowerCase().includes(query.toLowerCase()))
 
+  const NAV = [
+    ['home', 'Home', Home], ['songs', 'Lagu', Music], ['lyrics', 'Lirik', MicVocal],
+    ['artist', 'Artis', User], ['albums', 'Album', Disc3], ['mix', 'Mix', Shuffle],
+  ]
+  const go = (id) => {
+    setMenu(null)
+    setView(id)
+    if (id === 'mix') startMix()
+  }
+  const item = 'block w-full rounded-xl px-3 py-2 text-left hover:bg-white/10'
+  const popup = 'absolute z-20 max-h-[70vh] w-64 overflow-y-auto rounded-2xl border border-white/15 bg-[#232327] p-2 shadow-2xl'
+  const favorite = (path) => store('favorites', setFavorites, toggleIn(favorites, path))
+  const recentSongs = byPaths(recent)
+  const frequent = byPaths(Object.entries(
+    Object.values(stats.days).reduce((all, d) => {
+      Object.entries(d).forEach(([p, v]) => (all[p] = (all[p] || 0) + v))
+      return all
+    }, {}),
+  ).sort((a, b) => b[1] - a[1]).map(([p]) => p)).slice(0, 3)
+  const today = Math.floor(Object.values(stats.days[day()] || {}).reduce((a, b) => a + b, 0) / 60)
+  const hour = new Date().getHours()
+  const greeting = hour < 11 ? 'pagi' : hour < 15 ? 'siang' : hour < 18 ? 'sore' : 'malam'
+
+  const songRow = (s, i) => (
+    <div key={s.path} className={`group flex items-center gap-3 rounded-2xl p-2 hover:bg-white/10 ${i === index ? 'bg-white/15' : ''}`}>
+      <button onClick={() => setIndex(i)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+        <Cover path={s.path} className="size-11" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">{s.title}</span>
+          <span className="block truncate text-sm text-white/50">{s.artist}</span>
+        </span>
+        {i === index && playing && <AudioLines size={16} />}
+      </button>
+      <input type="checkbox" aria-label="Pilih" checked={selected.includes(s.path)} onChange={() => setSelected(toggleIn(selected, s.path))} />
+      <button title="Favorit" onClick={() => favorite(s.path)}><Star size={16} fill={favorites.includes(s.path) ? 'currentColor' : 'none'} /></button>
+      <button title="Lainnya" onClick={(e) => setMenu({ song: s, y: Math.min(e.clientY, innerHeight - 220), x: Math.min(e.clientX, innerWidth - 270) })}><MoreVertical size={16} /></button>
+    </div>
+  )
+
+  const songList = (
+    <>
+      <select className="mb-2 w-full rounded-full bg-[#24201c] px-4 py-2" value={source} onChange={(e) => setSource(e.target.value)}>
+        <option value="all">Semua lagu</option>
+        <option value="fav">Favorit</option>
+        <option value="hidden">Disembunyikan</option>
+        {Object.keys(playlists).map((p) => <option key={p} value={p}>{p}</option>)}
+      </select>
+      {selected.length > 0 && (
+        <div className="mb-2 flex gap-2 text-sm">
+          <button className={pill} onClick={() => { setQueue([...queue, ...byPaths(selected)]); setSelected([]) }}>Antrekan {selected.length}</button>
+          <button className={pill} onClick={() => setSelected([])}>Batal</button>
+        </div>
+      )}
+      {shown.map(([s, i]) => songRow(s, i))}
+    </>
+  )
+
+  const songCard = (s) => (
+    <button key={s.path} className={card} onClick={() => playSong(s)}>
+      <Cover path={s.path} className="aspect-square w-full" />
+      <b className="mt-2 block truncate">{s.title}</b>
+      <span className="block truncate text-sm text-white/50">{s.artist}</span>
+    </button>
+  )
+
   return (
-    <div className="relative flex h-full flex-col gap-3 overflow-hidden p-3">
-      {theme === 'gradient' && <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-rose-500/40 via-fuchsia-500/30 to-sky-500/40" />}
-      {theme === 'cover' && cover && <img src={cover} className="pointer-events-none absolute inset-0 -z-0 size-full scale-125 object-cover opacity-40 blur-3xl" />}
+    <div className="relative flex h-full flex-col gap-3 overflow-hidden p-3" style={{ isolation: 'isolate' }}>
+      {theme === 'gradient' && <div className="pointer-events-none absolute inset-0 -z-10 bg-gradient-to-br from-rose-500/40 via-fuchsia-500/30 to-sky-500/40" />}
+      {theme === 'cover' && cover && <img src={cover} className="pointer-events-none absolute inset-0 -z-10 size-full scale-125 object-cover opacity-30 blur-3xl" />}
       <audio
         ref={audio}
+        loop={repeat && sleep !== -1}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onTimeUpdate={(e) => { setPosition(e.target.currentTime); track(e.target.currentTime) }}
         onDurationChange={(e) => setDuration(e.target.duration || 0)}
-        loop={repeat && sleep !== -1}
         onEnded={() => (sleep === -1 ? setSleep(0) : step(1))}
       />
-      <div className="relative flex min-h-0 flex-1 gap-3">
-        <aside className={`${full ? 'hidden' : 'flex'} w-80 flex-col rounded-3xl border border-white/10 bg-white/5 p-3 backdrop-blur-2xl`}>
-          <div className="mb-3 flex items-center gap-3">
-            <label className="cursor-pointer">
-              {photo ? <img src={photo} className="size-11 rounded-full" /> : <div className="grid size-11 place-items-center rounded-full bg-white/15">+</div>}
-              <input type="file" accept="image/*" hidden onChange={(e) => pickPhoto(e.target.files[0])} />
-            </label>
-            <input className="w-full bg-transparent text-xl font-bold outline-none" placeholder="Nama kamu" value={name} maxLength={30}
-              onChange={(e) => { setName(e.target.value); localStorage.setItem('name', e.target.value) }} />
-          </div>
-          <button className={btn} onClick={pick}>Pilih folder musik</button>
-          <input className="my-2 rounded-full bg-white/5 px-4 py-2 outline-none" placeholder="Cari"
-            value={query} onChange={(e) => setQuery(e.target.value)} />
-          <select className="mb-2 rounded-full bg-[#24201c] px-4 py-2" value={source} onChange={(e) => setSource(e.target.value)}>
-            <option value="all">Semua lagu</option>
-            <option value="fav">Favorit</option>
-            <option value="hidden">Disembunyikan</option>
-            {Object.keys(playlists).map((p) => <option key={p} value={p}>{p}</option>)}
-          </select>
-          {error && <p className="text-sm text-red-300">{error}</p>}
-          <div className="flex-1 overflow-y-auto">
-            {shown.map(([s, i]) => (
-              <div key={s.path} className={`flex items-center rounded-xl hover:bg-white/10 ${i === index ? 'bg-white/15' : ''}`}>
-                <button onClick={() => setIndex(i)} className="min-w-0 flex-1 truncate px-3 py-2 text-left">
-                  {s.title}
-                  <span className="block truncate text-sm text-white/50">{s.artist}</span>
-                </button>
-                <button title="Favorit" className="px-1 text-white/70"
-                  onClick={() => store('favorites', setFavorites, favorites.includes(s.path) ? favorites.filter((p) => p !== s.path) : [...favorites, s.path])}>
-                  {favorites.includes(s.path) ? '★' : '☆'}
-                </button>
-                <button title="Putar berikutnya" className="px-1 text-white/50" onClick={() => setQueue([s, ...queue])}>↱</button>
-                <button title="Sembunyikan / tampilkan" className="px-1 text-white/50"
-                  onClick={() => store('hidden', setHidden, hidden.includes(s.path) ? hidden.filter((p) => p !== s.path) : [...hidden, s.path])}>⊘</button>
-                <button title="Buka di Explorer" className="px-1 text-white/50" onClick={() => invoke('reveal', { path: s.path })}>⤴</button>
-                <button title="Tambah ke antrean" className="px-3 text-white/50" onClick={() => setQueue([...queue, s])}>＋</button>
-              </div>
+      <div className="flex min-h-0 flex-1 gap-3">
+        {!full && (
+          <aside className={`flex flex-col gap-2 rounded-3xl border border-white/10 bg-white/5 p-3 backdrop-blur-2xl ${collapsed ? 'w-16 items-center' : 'w-80'}`}>
+            <IconButton icon={PanelLeft} label="Buka/tutup sidebar" onClick={() => store('collapsed', setCollapsed, !collapsed)} />
+            {!collapsed && (
+              <>
+                <div className="flex items-center gap-3">
+                  <label className="cursor-pointer">
+                    {photo ? <img src={photo} className="size-11 rounded-full" /> : <span className="grid size-11 place-items-center rounded-full bg-white/10"><User size={18} /></span>}
+                    <input type="file" accept="image/*" hidden onChange={(e) => pickPhoto(e.target.files[0])} />
+                  </label>
+                  <input className="min-w-0 flex-1 bg-transparent text-xl font-bold outline-none" placeholder="Nama kamu" value={name} maxLength={30}
+                    onChange={(e) => { setName(e.target.value); localStorage.setItem('name', e.target.value) }} />
+                </div>
+                <input className="rounded-full bg-white/10 px-4 py-2 outline-none" placeholder="Cari" value={query} onChange={(e) => setQuery(e.target.value)} />
+              </>
+            )}
+            {NAV.filter(([id]) => sideNav.includes(id)).map(([id, label, Icon]) => (
+              <button key={id} title={label} onClick={() => go(id)}
+                className={`flex items-center gap-3 rounded-full px-3 py-2 ${view === id ? 'bg-white/15' : 'hover:bg-white/10'} ${collapsed ? '' : 'w-full'}`}>
+                <Icon size={18} />{!collapsed && label}
+              </button>
             ))}
-          </div>
-        </aside>
+            {!collapsed && <div className="min-h-0 w-full flex-1 overflow-y-auto border-t border-white/10 pt-2">{songList}</div>}
+          </aside>
+        )}
         <div className="flex min-w-0 flex-1 flex-col gap-3">
-          <nav className="flex flex-wrap gap-2 text-sm">
-            {[['lyrics', 'Lirik'], ['queue', `Antrean (${queue.length})`], ['albums', 'Album'], ['artist', 'Artis'], ['stats', 'Highlights']].map(([id, label]) => (
-              <button key={id} className={`${btn} ${view === id ? 'bg-white/30' : ''}`} onClick={() => setView(id)}>{label}</button>
+          <nav className="flex flex-wrap items-center gap-2">
+            {NAV.map(([id, label]) => (
+              <button key={id} className={view === id ? 'rounded-full bg-white px-4 py-2 font-semibold text-black' : pill} onClick={() => go(id)}>{label}</button>
             ))}
-            <button className={`${btn} ml-auto`} onClick={startMix}>Mix serupa</button>
-            <button className={btn} onClick={() => { setFull(!full); setView('lyrics') }}>{full ? 'Keluar' : 'Layar penuh'}</button>
-            <button className={btn} onClick={backup}>Backup</button>
-            <button className={btn} onClick={restore}>Pulihkan</button>
-            <button className={btn} onClick={openMini}>Pop-up lirik</button>
+            <span className="flex-1" />
+            <div className="relative">
+              <IconButton icon={MoreVertical} label="Lainnya" onClick={() => setMenu(menu === 'more' ? null : 'more')} />
+              {menu === 'more' && (
+                <div className={`${popup} right-0 top-12`}>
+                  <button className={item} onClick={() => go('stats')}>Highlights</button>
+                  <button className={item} onClick={() => go('queue')}>Antrean ({queue.length})</button>
+                  <button className={item} onClick={() => { setMenu(null); openMini() }}>Pop-up lirik</button>
+                  <button className={item} onClick={() => { setMenu(null); setFull(!full); setView('lyrics') }}>{full ? 'Keluar layar penuh' : 'Lirik layar penuh'}</button>
+                  <button className={item} onClick={() => { setMenu(null); backup() }}>Backup</button>
+                  <button className={item} onClick={() => { setMenu(null); restore() }}>Pulihkan</button>
+                </div>
+              )}
+            </div>
+            <div className="relative">
+              <IconButton icon={Settings} label="Setelan" onClick={() => setMenu(menu === 'settings' ? null : 'settings')} />
+              {menu === 'settings' && (
+                <div className={`${popup} right-0 top-12 space-y-2`}>
+                  <button className={item} onClick={() => { setMenu(null); pick() }}>Pilih folder musik</button>
+                  <label className="block px-3 text-sm text-white/50">Font
+                    <select className="mt-1 w-full rounded-lg bg-white/10 p-2 text-white" value={font} onChange={(e) => chooseFont(e.target.value)}>
+                      <option className="text-black" value="sf">Verso (SF Pro)</option>
+                      <option className="text-black" value="segoe">Segoe UI</option>
+                      <option className="text-black" value="custom">File pilihanku</option>
+                    </select>
+                  </label>
+                  <label className={`${item} cursor-pointer`}>Muat file font…
+                    <input type="file" accept=".ttf,.otf,.woff,.woff2" hidden onChange={(e) => {
+                      const file = e.target.files[0]
+                      if (file) saveFontFile(file).then(() => { chooseFont('custom'); applyFont('custom') }).catch(() => setNotice('File font terlalu besar'))
+                    }} />
+                  </label>
+                  <label className="block px-3 text-sm text-white/50">Latar
+                    <select className="mt-1 w-full rounded-lg bg-white/10 p-2 text-white" value={theme}
+                      onChange={(e) => { setTheme(e.target.value); localStorage.setItem('theme', e.target.value) }}>
+                      <option className="text-black" value="cover">Cover album</option>
+                      <option className="text-black" value="black">Hitam</option>
+                      <option className="text-black" value="gradient">Gradien</option>
+                    </select>
+                  </label>
+                  <p className="px-3 text-sm text-white/50">Tombol di sidebar</p>
+                  {NAV.map(([id, label]) => (
+                    <label key={id} className="flex gap-2 px-3">
+                      <input type="checkbox" checked={sideNav.includes(id)} onChange={() => store('sideNav', setSideNav, toggleIn(sideNav, id))} />{label}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
           </nav>
-          <main className="flex-1 overflow-y-auto rounded-3xl border border-white/10 bg-black/20 px-8 py-6 backdrop-blur-2xl">
+          <main className="flex-1 overflow-y-auto rounded-3xl border border-white/10 bg-black/20 px-6 py-5 backdrop-blur-2xl">
+            {error && <p className="mb-3 text-sm text-red-300">{error}</p>}
             {notice && <p className="mb-3 text-sm text-white/60">{notice}</p>}
+            {view === 'home' && (
+              <div className="space-y-4">
+                <div className={`${card} p-6`}>
+                  <h1 className="text-2xl font-bold">Selamat {greeting}, {name || 'kamu'}</h1>
+                  <p className="text-white/50">{today}m mendengarkan hari ini</p>
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className={card}><b>Sering diputar</b>
+                    <div className="mt-2 flex gap-2">{frequent.map((s) => <button key={s.path} title={s.title} onClick={() => playSong(s)}><Cover path={s.path} className="size-11" /></button>)}</div>
+                  </div>
+                  <button className={card} onClick={() => go('stats')}><b>Highlights minggu ini</b><span className="mt-2 block text-white/50">Lihat rangkuman dengarmu</span></button>
+                  <button className={card} onClick={() => go('queue')}><b>Antrean</b><span className="mt-2 block text-white/50">{queue.length} lagu menunggu</span></button>
+                </div>
+                <h2 className="text-white/70">Terakhir diputar</h2>
+                <div className="grid grid-cols-3 gap-3 xl:grid-cols-5">{(recentSongs.length ? recentSongs : songs).slice(0, 5).map(songCard)}</div>
+                {!songs.length && <button className={pill} onClick={pick}>Pilih folder musik</button>}
+                {lines[current]?.text && (
+                  <button className={`${card} w-full`} onClick={() => go('lyrics')}><span className="text-sm text-white/50">Sedang berjalan</span><b className="block text-2xl">{lines[current].text}</b></button>
+                )}
+              </div>
+            )}
+            {view === 'songs' && songList}
+            {view === 'mix' && (
+              <div>
+                <button className={`${pill} mb-3`} onClick={startMix}>Susun ulang mix</button>
+                {queue.map((s, i) => <button key={i} className={item} onClick={() => playSong(s)}>{s.title} <span className="text-white/50">{s.artist}</span></button>)}
+                {!queue.length && <p className="text-white/40">Putar satu lagu, lalu susun mix (butuh internet).</p>}
+              </div>
+            )}
             {view === 'albums' && (album ? (
               <div>
-                <button className={btn} onClick={() => setAlbum(null)}>← Semua album</button>
+                <button className={pill} onClick={() => setAlbum(null)}>← Semua album</button>
                 <h1 className="my-3 text-3xl font-bold">{album}</h1>
-                <button className={`${btn} mb-3`} onClick={() => {
+                <button className={`${pill} mb-3`} onClick={() => {
                   const list = albums.find(([n]) => n === album)?.[1] || []
                   if (list.length) { playSong(list[0]); setQueue(list.slice(1)) }
                 }}>▶ Putar album</button>
                 {(albums.find(([n]) => n === album)?.[1] || []).map((s) => (
-                  <button key={s.path} className="block w-full rounded-xl px-3 py-2 text-left hover:bg-white/10" onClick={() => playSong(s)}>
-                    {s.title} <span className="text-white/50">{s.artist}</span>
-                  </button>
+                  <button key={s.path} className={item} onClick={() => playSong(s)}>{s.title} <span className="text-white/50">{s.artist}</span></button>
                 ))}
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-3 gap-3 xl:grid-cols-5">
                 {albums.map(([n, list]) => (
-                  <button key={n} className="rounded-3xl border border-white/10 bg-white/5 p-4 text-left hover:bg-white/10" onClick={() => setAlbum(n)}>
-                    <b className="block truncate">{n}</b>
+                  <button key={n} className={card} onClick={() => setAlbum(n)}>
+                    <Cover path={list[0].path} className="aspect-square w-full" />
+                    <b className="mt-2 block truncate">{n}</b>
                     <span className="block truncate text-sm text-white/50">{list[0].artist} · {list.length} lagu</span>
                   </button>
                 ))}
@@ -370,12 +515,6 @@ function App() {
                   .then(() => setNotice('Kartu lirik disalin, tinggal tempel')).catch(() => setNotice('Gagal menyalin'))}>Salin kartu lirik</button>
                 <button className={btn} onClick={() => copyLyricCard(song, song.title, cover)
                   .then(() => setNotice('Kartu lagu disalin')).catch(() => setNotice('Gagal menyalin'))}>Salin kartu lagu</button>
-                <select className="rounded-full bg-[#24201c] px-3" value={theme}
-                  onChange={(e) => { setTheme(e.target.value); localStorage.setItem('theme', e.target.value) }}>
-                  <option value="cover">Latar cover</option>
-                  <option value="black">Latar hitam</option>
-                  <option value="gradient">Latar gradien</option>
-                </select>
               </div>
             )}
             {view === 'stats' && <Highlights stats={stats} songs={songs} />}
@@ -409,25 +548,42 @@ function App() {
           </main>
         </div>
       </div>
-      <footer className="relative flex items-center gap-4 rounded-3xl bg-white/10 p-3">
-        {cover ? <img src={cover} className="size-14 rounded-xl object-cover" /> : <div className="size-14 rounded-xl bg-white/10" />}
-        <div className="w-48 truncate">
+      {menu?.song && (
+        <div className={`${popup} !fixed`} style={{ top: menu.y, left: menu.x }} onClick={() => setMenu(null)}>
+          <button className={item} onClick={() => setQueue([menu.song, ...queue])}>Putar berikutnya</button>
+          <button className={item} onClick={() => setQueue([...queue, menu.song])}>Tambah ke antrean</button>
+          <button className={item} onClick={() => store('hidden', setHidden, toggleIn(hidden, menu.song.path))}>{hidden.includes(menu.song.path) ? 'Tampilkan lagi' : 'Sembunyikan'}</button>
+          <button className={item} onClick={() => invoke('reveal', { path: menu.song.path })}>Buka di Explorer</button>
+        </div>
+      )}
+      {menu && <div className="fixed inset-0 z-10" onClick={() => setMenu(null)} />}
+      <footer className="flex items-center gap-3 rounded-3xl border border-white/10 bg-white/10 p-3 backdrop-blur-2xl">
+        <Cover path={song?.path} className="size-14" />
+        <div className="w-40 truncate">
           <b>{song?.title ?? 'Verso'}</b>
           <div className="truncate text-sm text-white/60">{song?.artist}</div>
         </div>
-        <button className={btn} onClick={() => step(-1)}>⏮</button>
-        <button className={btn} onClick={toggle}>{playing ? '⏸' : '▶'}</button>
-        <button className={btn} onClick={() => step(1)}>⏭</button>
+        <button title="Suka" onClick={() => song && favorite(song.path)}><Star size={20} fill={song && favorites.includes(song.path) ? 'currentColor' : 'none'} /></button>
+        <IconButton icon={MicVocal} label="Lirik" active={view === 'lyrics'} onClick={() => setView(view === 'lyrics' ? 'home' : 'lyrics')} />
+        <IconButton icon={SkipBack} label="Sebelumnya" onClick={() => step(-1)} />
+        <IconButton icon={playing ? Pause : Play} label="Putar atau jeda" onClick={toggle} />
+        <IconButton icon={SkipForward} label="Berikutnya" onClick={() => step(1)} />
         <span className="text-sm tabular-nums">{time(position)}</span>
-        <input type="range" className="flex-1 accent-white" max={duration} step="0.1" value={position}
+        <input type="range" className="min-w-0 flex-1 accent-white" max={duration} step="0.1" value={position}
           onChange={(e) => (audio.current.currentTime = +e.target.value)} />
         <span className="text-sm tabular-nums">{time(duration)}</span>
-        <button className={`${btn} ${shuffle ? 'bg-white/30' : ''}`} onClick={() => setShuffle(!shuffle)}>Acak</button>
-        <button className={`${btn} ${repeat ? 'bg-white/30' : ''}`} onClick={() => setRepeat(!repeat)}>Ulang 1</button>
-        <select className="rounded-full bg-[#24201c] px-3 py-2" value={sleep} onChange={(e) => setSleep(+e.target.value)}>
-          {[0, 15, 30, 45, 60].map((m) => <option key={m} value={m}>{m ? `Tidur ${m} m` : 'Sleep timer'}</option>)}
-          <option value={-1}>Akhir lagu ini</option>
-        </select>
+        <IconButton icon={Shuffle} label="Acak" active={shuffle} onClick={() => setShuffle(!shuffle)} />
+        <IconButton icon={Repeat1} label="Ulang 1 lagu" active={repeat} onClick={() => setRepeat(!repeat)} />
+        <label className="flex items-center gap-1" title="Sleep timer"><Moon size={18} />
+          <select className="w-16 rounded-full bg-[#24201c] p-1 text-sm" value={sleep} onChange={(e) => setSleep(+e.target.value)}>
+            {[0, 15, 30, 45, 60].map((m) => <option key={m} value={m}>{m ? `${m} m` : 'Off'}</option>)}
+            <option value={-1}>Akhir</option>
+          </select>
+        </label>
+        <Volume2 size={18} />
+        <input type="range" aria-label="Volume" className="w-24 accent-white" max="1" step="0.01" value={volume}
+          onChange={(e) => store('volume', setVolume, +e.target.value)} />
+        <IconButton icon={ListMusic} label="Antrean" active={view === 'queue'} onClick={() => setView('queue')} />
       </footer>
     </div>
   )
