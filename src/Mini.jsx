@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { emit, listen } from '@tauri-apps/api/event'
+import { applyFont } from './font'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export default function Mini() {
   const [s, set] = useState({})
   useEffect(() => {
+    applyFont(localStorage.getItem('font')).catch(() => {})
     const off = listen('state', (e) => set(e.payload))
     off.then(() => emit('hello'))
     return () => { off.then((f) => f()) }
